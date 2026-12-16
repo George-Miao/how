@@ -124,6 +124,9 @@ impl CommandProbe for ProcessCommandProbe {
                 .cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(output) = cache.get(&command).and_then(|entry| entry.get()) {
+                return output.clone();
+            }
             Arc::clone(
                 cache
                     .entry(command.clone())
