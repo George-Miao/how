@@ -14,7 +14,7 @@ fn parse(output: &str) -> Option<String> {
     output
         .lines()
         .next()?
-        .rsplit_once(':')
+        .split_once(": ")
         .map(|(package, _)| package.to_owned())
 }
 
@@ -25,5 +25,13 @@ mod tests {
     #[test]
     fn parses_owner() {
         assert_eq!(parse("ripgrep: /usr/bin/rg").as_deref(), Some("ripgrep"));
+    }
+
+    #[test]
+    fn preserves_architecture_when_path_contains_a_colon() {
+        assert_eq!(
+            parse("tools:amd64: /usr/lib/tools/check:cache").as_deref(),
+            Some("tools:amd64")
+        );
     }
 }
