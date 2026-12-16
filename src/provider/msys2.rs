@@ -38,6 +38,8 @@ fn location(path: &Path) -> Option<Location<'_>> {
     }
     let prefix = bin.parent()?;
     let environment = match prefix.file_name()?.to_string_lossy().as_ref() {
+        // On Unix, usr/bin alone says nothing about MSYS2 ownership.
+        #[cfg(windows)]
         name if name.eq_ignore_ascii_case("usr") => "MSYS",
         name if name.eq_ignore_ascii_case("ucrt64") => "UCRT64",
         name if name.eq_ignore_ascii_case("clang64") => "CLANG64",
@@ -75,6 +77,21 @@ fn detect_path(path: &Path) -> Option<Detection> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn leaves_unix_commands_to_native_package_managers() {
+        assert!(detect_path(Path::new("/usr/bin/env")).is_none());
+        assert!(detect_path(Path::new("/opt/sysroot/usr/bin/cc")).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn detects_msys_commands_under_a_custom_root() {
+        let location = location(Path::new("D:/tools/msys/usr/bin/env.exe")).unwrap();
+        assert_eq!(location.root, Path::new("D:/tools/msys"));
+        assert_eq!(location.environment, "MSYS");
+    }
 
     #[test]
     fn finds_custom_root_and_environment() {
