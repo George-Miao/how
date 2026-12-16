@@ -86,34 +86,39 @@ impl ProcessCommandProbe {
         });
 
         let deadline = Instant::now() + self.timeout;
-        let status = loop {
+        let remaining = || deadline.saturating_duration_since(Instant::now());
+        let mut output = None;
+        loop {
             match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) => {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return None;
-                    }
-                    std::thread::sleep(remaining.min(POLL_INTERVAL));
+                Ok(Some(status)) if !status.success() => return None,
+                Ok(Some(_)) => {
+                    return output
+                        .or_else(|| receiver.recv_timeout(remaining()).ok().flatten())
+                        .map(Arc::from);
                 }
-                Err(_) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
+                Ok(None) => {}
+                Err(_) => break,
             }
-        };
-        if !status.success() {
-            return None;
+
+            let interval = remaining().min(POLL_INTERVAL);
+            if interval.is_zero() {
+                break;
+            }
+            // EOF can come early, or descendants can keep the pipe open.
+            if output.is_some() {
+                std::thread::sleep(interval);
+                continue;
+            }
+            match receiver.recv_timeout(interval) {
+                Ok(Some(bytes)) => output = Some(bytes),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Ok(None) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
         }
 
-        receiver
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .ok()
-            .flatten()
-            .map(Arc::from)
+        let _ = child.kill();
+        let _ = child.wait();
+        None
     }
 }
 
@@ -158,6 +163,7 @@ mod tests {
     static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
     const HELPER_ENV: &str = "HOW_COMMAND_PROBE_TEST_HELPER";
     const COUNT_FILE_ENV: &str = "HOW_COMMAND_PROBE_TEST_COUNT_FILE";
+    const LARGE_OUTPUT_SIZE: usize = 1024 * 1024;
 
     #[test]
     fn captures_successful_stdout() {
@@ -168,6 +174,18 @@ mod tests {
             .expect("successful probe output");
 
         assert!(String::from_utf8_lossy(&output).contains("probe-success"));
+    }
+
+    #[test]
+    fn drains_stdout_larger_than_a_pipe() {
+        let probe = ProcessCommandProbe::new(Duration::from_secs(1));
+        let output = probe
+            .output(helper_command("large"))
+            .expect("large probe output");
+
+        // Ignore the test harness's own stdout.
+        let zeros = output.iter().filter(|&&byte| byte == 0).count();
+        assert_eq!(zeros, LARGE_OUTPUT_SIZE);
     }
 
     #[test]
@@ -221,6 +239,9 @@ mod tests {
                 }
                 print!("probe-success");
             }
+            Ok("large") => std::io::stdout()
+                .write_all(&vec![0; LARGE_OUTPUT_SIZE])
+                .expect("write large probe output"),
             Ok("nonzero") => process::exit(17),
             Ok("timeout") => std::thread::sleep(Duration::from_secs(5)),
             _ => {}
