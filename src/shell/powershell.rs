@@ -9,6 +9,16 @@ const QUERY: &str = "$a = Microsoft.PowerShell.Utility\\Get-Alias -Name $env:HOW
 pub(super) struct PowerShell;
 pub(super) static SHELL: PowerShell = PowerShell;
 
+// Get-Alias returns a literal name, not a command line. Quote it as one
+// word before passing it to the shared alias parser.
+fn literal(name: String) -> String {
+    if name.contains(['\'', '"', '\\']) || name.contains(char::is_whitespace) {
+        format!("'{}'", name.replace('\'', "'\\''"))
+    } else {
+        name
+    }
+}
+
 impl Shell for PowerShell {
     fn names(&self) -> &'static [&'static str] {
         &["pwsh", "powershell"]
@@ -20,13 +30,20 @@ impl Shell for PowerShell {
                 .args(["-NoLogo", "-NonInteractive", "-Command", QUERY])
                 .env("HOW_ALIAS_COMMAND", command),
         )?;
-        framed_value(&output)
+        framed_value(&output).map(literal)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_literal_paths_with_spaces_and_apostrophes() {
+        let path = r"C:\Dev Tools\O'Neill\fmt.exe";
+        let definition = literal(path.into());
+        assert_eq!(crate::shell::first_word(&definition).unwrap(), path);
+    }
 
     #[test]
     fn reads_framed_definition() {

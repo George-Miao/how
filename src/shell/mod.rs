@@ -41,8 +41,7 @@ fn expand_with(
     mut query: impl FnMut(&OsStr) -> Option<String>,
 ) -> (OsString, Vec<Expansion>) {
     let mut current = command.to_os_string();
-    let mut seen = vec![current.clone()];
-    let mut expansions = Vec::new();
+    let mut expansions = Vec::<Expansion>::new();
 
     while let Some(value) = query(&current) {
         let Some(target) = first_word(&value) else {
@@ -53,10 +52,13 @@ fn expand_with(
             value,
         });
         current = target;
-        if seen.contains(&current) {
+        let path = Path::new(&current);
+        if path.is_absolute()
+            || path.components().nth(1).is_some()
+            || expansions.iter().any(|alias| alias.name == current)
+        {
             break;
         }
-        seen.push(current.clone());
     }
 
     (current, expansions)
@@ -125,6 +127,10 @@ fn shell_words(value: &str) -> Vec<OsString> {
             (Some(active), character) if character == active => quote = None,
             (None | Some('"'), '\\') => {
                 if let Some(escaped) = characters.next() {
+                    // Preserve Windows path separators, including UNC prefixes.
+                    if cfg!(windows) && !escaped.is_whitespace() && !matches!(escaped, '\'' | '"') {
+                        word.push('\\');
+                    }
                     word.push(escaped);
                     started = true;
                 }
@@ -151,7 +157,7 @@ mod tests {
         let (target, expansions) = expand_with(OsStr::new("l"), |command| match command.to_str() {
             Some("l") => Some("ll -a".into()),
             Some("ll") => Some("'/opt/local/bin/eza' --long".into()),
-            _ => None,
+            _ => panic!("an explicit target is not another alias"),
         });
 
         assert_eq!(target, "/opt/local/bin/eza");
@@ -172,6 +178,16 @@ mod tests {
         assert_eq!(
             first_word("  '/Applications/My Tool/bin/tool' --flag"),
             Some(OsString::from("/Applications/My Tool/bin/tool"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn retains_windows_separators_in_explicit_targets() {
+        assert_eq!(first_word(r".\bin\tool -q"), Some(r".\bin\tool".into()));
+        assert_eq!(
+            first_word(r#""C:\Program Files\tool" -q"#),
+            Some(r"C:\Program Files\tool".into())
         );
     }
 
