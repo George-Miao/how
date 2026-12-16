@@ -28,10 +28,8 @@ impl Provider for Uv {
 
 fn detect_path(path: &Path, locations: &Locations) -> Option<Detection> {
     if let Some(root) = &locations.tools
-        && let Some(package) = path
-            .strip_prefix(root)
-            .ok()
-            .and_then(|relative| relative.components().next())
+        && let Some(relative) = util::relative_to(path, root)
+        && let Some(package) = relative.components().next()
     {
         return Some(Detection::path(
             "uv",
@@ -64,7 +62,38 @@ fn configured_locations() -> Locations {
 }
 
 fn default_tools_dir() -> Option<PathBuf> {
-    util::env_path("XDG_DATA_HOME")
-        .map(|path| path.join("uv/tools"))
-        .or_else(|| util::home_dir().map(|path| path.join(".local/share/uv/tools")))
+    cfg_select! {
+        windows => {
+            let root = util::env_path("APPDATA")
+                .or_else(|| util::env_path("USERPROFILE").map(|home| home.join("AppData/Roaming")))?
+                .join("uv");
+            // uv keeps using the old data directory when it already exists.
+            let legacy = root.join("data");
+            let state = if legacy.exists() { legacy } else { root };
+            Some(state.join("tools"))
+        }
+        _ => util::env_path("XDG_DATA_HOME")
+            .map(|path| path.join("uv/tools"))
+            .or_else(|| util::home_dir().map(|path| path.join(".local/share/uv/tools"))),
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_tool_roots_by_component_ignoring_case() {
+        let locations = Locations {
+            tools: Some(PathBuf::from(r"C:\Roaming\uv\data\tools")),
+            explicit_bin: None,
+        };
+        let root = Path::new("c:/roaming/UV/data");
+        let path = root.join("Tools/ruff/Scripts/ruff.exe");
+        assert_eq!(
+            detect_path(&path, &locations).unwrap().package.as_deref(),
+            Some("ruff")
+        );
+        assert!(detect_path(&root.join("tools-old/ruff/Scripts/ruff.exe"), &locations).is_none());
+    }
 }
