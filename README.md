@@ -115,15 +115,19 @@ Explain how matching candidates were ranked:
 
 ```console
 how --explain rg
+how --json --explain rg
 ```
 
 The explanation names the selected candidate, every rejected candidate that was
 safely considered, and the selection reason. Candidates are ranked by
 confidence, explicit provider priority, then deterministic phase and candidate
 tie-breaks. Dynamic and package-database probes remain lazy: probing stops once
-later candidates cannot outrank the current result. `--explain` and `--json`
-currently conflict because the stable JSON schema does not include arbitration
-details.
+later candidates cannot outrank the current result.
+
+With `--json --explain`, each installation includes an `arbitration` object
+with a `selected` candidate and a `rejected` array, which can be empty. Each
+candidate includes `manager`, the same nullable provenance fields, `confidence`,
+`phase`, `mechanism`, `detail`, and `reason`. Plain `--json` omits `arbitration`.
 
 ## Supported detection
 

@@ -23,7 +23,7 @@ pub struct Installation {
     pub provenance: Provenance,
     pub confidence: Confidence,
     pub evidence: Vec<Evidence>,
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub arbitration: Option<ArbitrationExplanation>,
 }
 
@@ -34,15 +34,16 @@ where
     serializer.serialize_str(&path.to_string_lossy())
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ArbitrationExplanation {
     pub selected: CandidateExplanation,
     pub rejected: Vec<CandidateExplanation>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CandidateExplanation {
     pub manager: &'static str,
+    #[serde(flatten)]
     pub provenance: Provenance,
     pub confidence: Confidence,
     pub phase: &'static str,
