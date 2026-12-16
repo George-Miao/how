@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use super::{Confidence, Detection, DetectionContext, Provider};
@@ -37,11 +38,8 @@ fn configured_bin_dirs() -> Vec<PathBuf> {
     if let Some(gobin) = util::env_path("GOBIN") {
         return vec![gobin];
     }
-    if let Some(gopath) = std::env::var_os("GOPATH") {
-        return util::path_list(&gopath)
-            .into_iter()
-            .map(|path| path.join("bin"))
-            .collect();
+    if let Some(gopath) = std::env::var_os("GOPATH").filter(|value| !value.is_empty()) {
+        return gopath_bin_dirs(&gopath);
     }
     util::home_dir()
         .map(|home| vec![home.join("go/bin")])
@@ -55,11 +53,33 @@ fn discover_bin_dirs(probe: &dyn crate::command_probe::CommandProbe) -> Vec<Path
         return vec![gobin];
     }
     util::command_output(probe, "go", &["env", "GOPATH"])
-        .map(|gopath| {
-            util::path_list(gopath.as_ref())
-                .into_iter()
-                .map(|path| path.join("bin"))
-                .collect()
-        })
+        .map(|gopath| gopath_bin_dirs(gopath.as_ref()))
         .unwrap_or_default()
+}
+
+fn gopath_bin_dirs(gopath: &OsStr) -> Vec<PathBuf> {
+    util::path_list(gopath)
+        .into_iter()
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(|mut path| {
+            path.push("bin");
+            path
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_workspace_entries_do_not_claim_local_executables() {
+        let gopath = std::env::join_paths(["", "first", "", "second", ""]).unwrap();
+        let dirs = gopath_bin_dirs(&gopath);
+        assert!(detect_path(Path::new("bin/tool"), &dirs).is_none());
+        for root in ["first", "second"] {
+            let tool = Path::new(root).join("bin").join("tool");
+            assert!(detect_path(&tool, &dirs).is_some());
+        }
+    }
 }
