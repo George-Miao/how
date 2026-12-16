@@ -91,7 +91,11 @@ mod tests {
         let root = Path::new("c:/roaming/UV/data");
         let path = root.join("Tools/ruff/Scripts/ruff.exe");
         assert_eq!(
-            detect_path(&path, &locations).unwrap().package.as_deref(),
+            detect_path(&path, &locations)
+                .unwrap()
+                .provenance
+                .package
+                .as_deref(),
             Some("ruff")
         );
         assert!(detect_path(&root.join("tools-old/ruff/Scripts/ruff.exe"), &locations).is_none());
