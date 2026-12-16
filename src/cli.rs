@@ -34,8 +34,9 @@ struct Cli {
     /// Print machine-readable JSON
     #[arg(long)]
     json: bool,
+
     /// Explain candidate selection
-    #[arg(long, conflicts_with = "json")]
+    #[arg(long)]
     explain: bool,
 
     /// Command name or executable path to inspect
@@ -186,9 +187,10 @@ mod tests {
     use std::path::PathBuf;
 
     use clap::CommandFactory;
+    use serde_json::{Value, json};
 
     use super::*;
-    use crate::provider::{Confidence, Evidence, Provenance};
+    use crate::provider::{Confidence, Evidence};
 
     #[test]
     fn clap_parses_options() {
@@ -203,15 +205,23 @@ mod tests {
             }
         );
     }
-    #[test]
-    fn clap_rejects_explain_with_json() {
-        let error = Cli::try_parse_from(["how", "--explain", "--json", "rg"])
-            .expect_err("options conflict");
 
-        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
-        let message = error.to_string();
-        assert!(message.contains("--explain"), "{message}");
-        assert!(message.contains("--json"), "{message}");
+    #[test]
+    fn clap_accepts_json_explanations_in_either_order() {
+        for args in [
+            ["how", "--json", "--explain", "--all", "rg"],
+            ["how", "--explain", "rg", "--json", "-a"],
+        ] {
+            let options = Cli::try_parse_from(args).unwrap();
+            assert!(options.json && options.explain && options.all);
+            assert_eq!(options.command, "rg");
+        }
+
+        let error = Cli::try_parse_from(["how", "--json", "--explain"]).unwrap_err();
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
     }
 
     #[test]
@@ -223,9 +233,9 @@ mod tests {
             .to_string();
         assert!(help.contains("\u{1b}["));
     }
-    #[test]
-    fn explain_output_lists_selected_and_rejected_candidates() {
-        let installation = Installation {
+
+    fn explained_installation() -> Installation {
+        Installation {
             executable: PathBuf::from("/nix/store/abc-ripgrep/bin/rg"),
             resolved: PathBuf::from("/nix/store/abc-ripgrep/bin/rg"),
             manager: "Nix",
@@ -264,8 +274,12 @@ mod tests {
                     reason: "lower confidence than selected Nix".into(),
                 }],
             }),
-        };
+        }
+    }
 
+    #[test]
+    fn explain_output_lists_selected_and_rejected_candidates() {
+        let installation = explained_installation();
         let output = render_human(std::slice::from_ref(&installation), true);
         assert!(output.contains("arbitration"), "{output}");
         assert!(output.contains("selected Nix"), "{output}");
@@ -273,6 +287,44 @@ mod tests {
         assert!(output.contains("lower confidence"), "{output}");
         assert!(output.contains("derivation  ripgrep-14.1.1"), "{output}");
         assert!(!render_human(&[installation], false).contains("arbitration"));
+    }
+
+    #[test]
+    fn json_explains_each_installation_with_its_own_candidates() {
+        let mut first = explained_installation();
+        let rejected = &mut first.arbitration.as_mut().unwrap().rejected[0];
+        rejected.detail = "installed in \"C:\\tools\"".into();
+
+        let mut second = explained_installation();
+        second.executable = PathBuf::from("/bin/rg");
+        second.evidence[0].detail = "alias expands to \"rg\"\n".into();
+        let arbitration = second.arbitration.as_mut().unwrap();
+        arbitration.selected.reason = "only \"candidate\"\n".into();
+        arbitration.rejected.clear();
+
+        let output: Value = serde_json::from_str(&render_json(&[first, second])).unwrap();
+        assert_eq!(output["schema_version"], 1);
+        let installations = &output["installations"];
+        let selected = &installations[0]["arbitration"]["selected"];
+        assert_eq!(selected["manager"], "Nix");
+        assert_eq!(selected["derivation"], "ripgrep-14.1.1");
+        assert_eq!(selected.get("package"), Some(&Value::Null));
+        assert_eq!(selected["confidence"], "high");
+        assert_eq!(selected["phase"], "cheap path");
+        assert_eq!(selected["mechanism"], "path convention");
+
+        let rejected = &installations[0]["arbitration"]["rejected"][0];
+        assert_eq!(rejected["manager"], "Cargo");
+        assert_eq!(rejected["package"], "rg");
+        assert_eq!(rejected["reason"], "lower confidence than selected Nix");
+        assert_eq!(rejected["detail"], "installed in \"C:\\tools\"");
+        assert_eq!(
+            installations[1]["evidence"][0]["detail"],
+            "alias expands to \"rg\"\n"
+        );
+        let arbitration = &installations[1]["arbitration"];
+        assert_eq!(arbitration["selected"]["reason"], "only \"candidate\"\n");
+        assert_eq!(arbitration["rejected"], json!([]));
     }
 
     #[test]
