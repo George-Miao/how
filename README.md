@@ -147,7 +147,7 @@ only to discover paths; `how` does not change package-manager configuration.
 | rbenv | Unix-like | Ruby versions or shims beneath the rbenv root | `RBENV_ROOT`; otherwise `rbenv root` or default |
 | Volta | Cross-platform | Package images or shims beneath the Volta home | `VOLTA_HOME` or default |
 | uv | Cross-platform | Installed tool directory or an explicitly configured tool bin directory | `UV_TOOL_DIR`, `UV_TOOL_BIN_DIR`, `uv tool dir`, `XDG_DATA_HOME`, or default |
-| pipx | Cross-platform | Managed virtual environments or explicitly configured bin directories | `PIPX_HOME`, `PIPX_GLOBAL_HOME`, `PIPX_BIN_DIR`, `PIPX_GLOBAL_BIN_DIR`, `pipx environment`, or platform defaults |
+| pipx | Cross-platform | Managed virtual environments or explicitly configured bin directories. A unique match in `pipx_metadata.json` identifies the main or injected package and version. | `PIPX_HOME`, `PIPX_GLOBAL_HOME`, `PIPX_BIN_DIR`, `PIPX_GLOBAL_BIN_DIR`, `pipx environment`, or platform defaults |
 | pnpm | Cross-platform | `.pnpm` virtual-store layout or a global bin directory | `PNPM_HOME`; otherwise `pnpm bin --global` or default |
 | npm | Cross-platform | `node_modules` layout or the global prefix's `bin` directory | `NPM_CONFIG_PREFIX`; otherwise `npm prefix --global` |
 | Yarn | Cross-platform | A path containing a `.yarn` managed directory | — (path convention) |

@@ -1,4 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+use serde::Deserialize;
 
 use super::{Confidence, Detection, DetectionContext, Provider};
 use crate::util::{self, detect_paths, executable_name};
@@ -38,14 +42,23 @@ impl Provider for Pipx {
 
 fn detect_path(path: &Path, locations: &Locations) -> Option<Detection> {
     for home in &locations.homes {
-        if let Some(package) = util::child_after(path, home, "venvs") {
-            return Some(Detection::path(
-                "pipx",
-                Some(package),
-                Confidence::High,
-                format!("target lives in pipx home {}", home.display()),
-            ));
+        let venvs = home.join("venvs");
+        let Some(relative) = util::relative_to(path, &venvs) else {
+            continue;
+        };
+        let mut parts = relative.components();
+        let Some(Component::Normal(env)) = parts.next() else {
+            continue;
+        };
+        if let Some(owner) = recorded_app(path, parts.as_path()) {
+            return Some(owner);
         }
+        return Some(Detection::path(
+            "pipx",
+            Some(env.to_string_lossy().into_owned()),
+            Confidence::High,
+            format!("target lives in pipx home {}", home.display()),
+        ));
     }
     let bin = locations
         .explicit_bins
@@ -60,6 +73,89 @@ fn detect_path(path: &Path, locations: &Locations) -> Option<Detection> {
             bin.display()
         ),
     ))
+}
+
+#[derive(Deserialize)]
+struct Metadata {
+    main_package: Package,
+
+    #[serde(default)]
+    injected_packages: HashMap<String, Package>,
+}
+
+#[derive(Deserialize)]
+struct Package {
+    package: String,
+    package_version: String,
+    apps: Vec<String>,
+}
+
+impl Package {
+    fn lists(&self, script: &str) -> bool {
+        self.apps.iter().any(|app| {
+            cfg_select! {
+                windows => app.eq_ignore_ascii_case(script),
+                _ => app == script,
+            }
+        })
+    }
+
+    fn detection(self) -> Option<Detection> {
+        // Only report a distribution name and version, never a path or
+        // installer URL.
+        let name = self.package.as_bytes();
+        if !name.first()?.is_ascii_alphanumeric()
+            || !name.last()?.is_ascii_alphanumeric()
+            || !name
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(b))
+        {
+            return None;
+        }
+        let version = self.package_version.as_bytes();
+        if !version.first()?.is_ascii_digit()
+            || !version
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-+!".contains(b))
+        {
+            return None;
+        }
+        let mut detection = Detection::ownership(
+            "pipx",
+            self.package,
+            "pipx lists the executable in pipx_metadata.json",
+        );
+        detection.provenance.version = Some(self.package_version);
+        Some(detection)
+    }
+}
+
+fn recorded_app(path: &Path, relative: &Path) -> Option<Detection> {
+    // pipx records the original script name, not the suffixed link in
+    // PIPX_BIN_DIR.
+    let dir = relative.parent()?;
+    let script = relative.file_name()?.to_str()?;
+    let in_bin = cfg_select! {
+        windows => dir.to_str()?.eq_ignore_ascii_case("Scripts"),
+        _ => dir == Path::new("bin"),
+    };
+    if !in_bin {
+        return None;
+    }
+
+    let record = path.parent()?.parent()?.join("pipx_metadata.json");
+    if !record.is_file() {
+        return None;
+    }
+    let metadata: Metadata = serde_json::from_slice(&fs::read(record).ok()?).ok()?;
+    let mut owners = std::iter::once(metadata.main_package)
+        .chain(metadata.injected_packages.into_values())
+        .filter(|pkg| pkg.lists(script));
+    let owner = owners.next()?;
+    if owners.next().is_some() {
+        return None;
+    }
+    owner.detection()
 }
 
 fn configured_locations() -> Locations {
@@ -110,5 +206,72 @@ fn push_unique(paths: &mut Vec<PathBuf>, path: Option<PathBuf>) {
         && !paths.contains(&path)
     {
         paths.push(path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::*;
+    use crate::provider::Mechanism;
+
+    #[test]
+    fn identifies_main_and_injected_apps_in_a_suffixed_environment() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let home = std::env::temp_dir().join(format!("how-pipx-{}-{nonce}", std::process::id()));
+        let venv = home.join("venvs/toolkit-dev");
+        fs::create_dir_all(&venv).unwrap();
+        let locations = Locations {
+            homes: vec![home.clone()],
+            explicit_bins: Vec::new(),
+        };
+        let bin = if cfg!(windows) { "Scripts" } else { "bin" };
+        let detect = |name: &str| detect_path(&venv.join(bin).join(name), &locations).unwrap();
+        let record = venv.join("pipx_metadata.json");
+        fs::write(
+            &record,
+            r#"{
+                "main_package":{"package":"toolkit","package_version":"1.3rc2","apps":["tool","tk"]},
+                "injected_packages":{
+                    "extra":{"package":"extra","package_version":"2!4.0+local","apps":["fmt.exe"]}
+                }
+            }"#,
+        )
+        .unwrap();
+
+        for (app, name, version) in [
+            ("tk", "toolkit", "1.3rc2"),
+            ("fmt.exe", "extra", "2!4.0+local"),
+        ] {
+            let result = detect(app);
+            assert_eq!(result.mechanism, Mechanism::PackageDatabase);
+            assert_eq!(result.provenance.package.as_deref(), Some(name));
+            assert_eq!(result.provenance.version.as_deref(), Some(version));
+        }
+        assert_eq!(
+            detect("FMT.EXE").provenance.version.is_some(),
+            cfg!(windows)
+        );
+        for app in ["tool-dev", "subdir/tool", "python", "fmt"] {
+            assert_eq!(detect(app).mechanism, Mechanism::PathConvention);
+        }
+
+        for data in [
+            r#"{"main_package":{"package":"one","package_version":"1","apps":["tool"]},
+                "injected_packages":{"two":{"package":"two","package_version":"2","apps":["tool"]}}}"#,
+            r#"{"main_package":{"package":"toolkit","package_version":"","apps":["tool"]}}"#,
+            "{",
+        ] {
+            fs::write(&record, data).unwrap();
+            let fallback = detect("tool");
+            assert_eq!(fallback.mechanism, Mechanism::PathConvention);
+            assert_eq!(fallback.provenance.package.as_deref(), Some("toolkit-dev"));
+            assert_eq!(fallback.provenance.version, None);
+        }
+        fs::remove_dir_all(home).unwrap();
     }
 }
